@@ -1,0 +1,139 @@
+name: Update package
+
+# Checks hourly for a new CapFrameX release. A quick Linux job compares the bundle version
+# (version/Version.txt at the latest release tag) with the nuspec version, and the installer
+# ZIP's digest with the packaged checksum. Only if the version differs does the Windows job
+# start; it runs update.ps1 (Chocolatey-AU), which verifies checksum, Authenticode signature,
+# bundle version and .NET dependency before it touches the package, then pushes to the
+# Chocolatey community repository and commits the change back to main.
+# A ZIP that changed under an unchanged version fails the check job, so it gets a human look.
+# Manual runs always go to the Windows job.
+#
+# Requires the repository secret CHOCO_API_KEY.
+
+on:
+  schedule:
+    - cron: '41 * * * *'   # hourly, at minute 41
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Push to Chocolatey and commit (uncheck for a dry run)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-package
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      new: ${{ steps.compare.outputs.new }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            capframex.nuspec
+            tools/chocolateyinstall.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Compare upstream release with the package
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api repos/CXWorld/CapFrameX/releases/latest)
+          tag=$(jq -r .tag_name <<<"$release")
+          remote=$(curl -fsSL "https://raw.githubusercontent.com/CXWorld/CapFrameX/$tag/version/Version.txt" | tr -d '\r\n ')
+          digest=$(jq -r --arg n "release_${tag#v}_installer.zip" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")
+          digest=${digest#sha256:}
+          current=$(grep -oP '(?<=<version>)[^<]+' capframex.nuspec)
+          checksum=$(grep -oP "checksum64\s*=\s*'\K[^']+" tools/chocolateyinstall.ps1)
+          echo "Upstream: $tag ($remote, $digest), package: $current ($checksum)"
+          if [ "$remote" != "$current" ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::New CapFrameX version $remote found"
+          elif [ -n "$digest" ] && [ "$digest" != "$checksum" ]; then
+            echo "::error::The installer ZIP of $tag changed under the same version $remote. Check with upstream before publishing."
+            exit 1
+          else
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  update:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || needs.check.outputs.new == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+        # Chocolatey-AU expects <folder name>.nuspec, so the checkout folder
+        # must be called "capframex", not the repository name.
+        working-directory: capframex
+    env:
+      PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: capframex
+
+      - name: Install Chocolatey-AU
+        run: choco install chocolatey-au -y --no-progress
+
+      - name: Update and verify the package
+        id: au
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = ([xml](Get-Content .\capframex.nuspec)).package.metadata.version
+          .\update.ps1
+          $after = ([xml](Get-Content .\capframex.nuspec)).package.metadata.version
+          Write-Host "Version before: $before, after: $after"
+          "version=$after" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "updated=$([int]($before -ne $after))" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Push to Chocolatey
+        if: steps.au.outputs.updated == '1' && env.PUBLISH == 'true'
+        env:
+          CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+        run: |
+          if (-not $env:CHOCO_API_KEY) { throw 'Repository secret CHOCO_API_KEY is not set.' }
+          $nupkg = "capframex.${{ steps.au.outputs.version }}.nupkg"
+          $out = choco push $nupkg --source https://push.chocolatey.org/ --api-key $env:CHOCO_API_KEY 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            # Already pushed earlier (e.g. by hand, or a previous run whose git push failed).
+            if ($out -match '409|already exists') {
+              Write-Warning 'Version already on Chocolatey, continuing.'
+              $global:LASTEXITCODE = 0
+            }
+            else { exit $LASTEXITCODE }
+          }
+
+      - name: Commit and push
+        if: steps.au.outputs.updated == '1' && env.PUBLISH == 'true'
+        run: |
+          $v = '${{ steps.au.outputs.version }}'
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add capframex.nuspec tools/chocolateyinstall.ps1
+          git commit -m "Update CapFrameX package to $v" -m "Bump the package version, release notes and .NET dependency, and update the installer URL, SHA-256 checksum and bundle version."
+          git push
+
+      - name: Upload package
+        if: steps.au.outputs.updated == '1'
+        uses: actions/upload-artifact@v5
+        with:
+          name: capframex-${{ steps.au.outputs.version }}
+          path: 'capframex/*.nupkg'

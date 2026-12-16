@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <!-- == PACKAGE SPECIFIC SECTION == -->
+    <id>capframex</id>
+    <!-- Always the bundle version from version/Version.txt, i.e. the DisplayVersion of the
+         bundle's uninstall entry (not the MSI's 1.9.3002 scheme). -->
+    <version>1.9.3.2</version>
+    <owners>MeRida1</owners>
+    <packageSourceUrl>https://github.com/MeRida2104/chocolatey-capframex</packageSourceUrl>
+
+    <!-- == SOFTWARE SPECIFIC SECTION == -->
+    <title>CapFrameX</title>
+    <authors>DevTechProfile, CXWorld</authors>
+    <projectUrl>https://www.capframex.com/</projectUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/CXWorld/CapFrameX@v1.9.3/source/CapFrameX/Icons/CX_Icon.png</iconUrl>
+    <copyright>Copyright (c) 2018-2026 DevTechProfile</copyright>
+    <licenseUrl>https://github.com/CXWorld/CapFrameX/blob/master/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+
+    <projectSourceUrl>https://github.com/CXWorld/CapFrameX</projectSourceUrl>
+    <docsUrl>https://github.com/CXWorld/CapFrameX#readme</docsUrl>
+    <bugTrackerUrl>https://github.com/CXWorld/CapFrameX/issues</bugTrackerUrl>
+
+    <tags>capframex frametime fps benchmark overlay presentmon capture analysis gaming performance admin</tags>
+    <summary>Frametime capture and analysis tool with an in-game overlay.</summary>
+    <description><![CDATA[
+CapFrameX captures frametimes while you play and analyses them afterwards: average and
+percentile FPS, frametime graphs, stuttering, and side-by-side comparisons of several runs.
+It also has its own in-game overlay.
+
+### Updates: Chocolatey is in charge
+
+If you installed CapFrameX with Chocolatey, update it with `choco upgrade capframex`.
+
+The in-app updater still works. If it has already installed the same or a newer version,
+this package does **not** install over it, so an older package never downgrades your
+installation. To reinstall anyway (for example to repair it), use `choco install capframex --force`.
+
+### Notes
+
+* This is a community package. It is not maintained by CXWorld; please report problems
+  with the package itself at the [package source](https://github.com/MeRida2104/chocolatey-capframex),
+  and problems with CapFrameX at the [CapFrameX issue tracker](https://github.com/CXWorld/CapFrameX/issues).
+* The package downloads the official installer from the CapFrameX GitHub releases.
+* **Close CapFrameX before you upgrade or uninstall it.** The package does not close it for you,
+  because unsaved overlay profiles would be lost; it stops with a message instead.
+* Setup registers the CapFrameX Vulkan layer (64-bit and 32-bit) and installs the Visual C++
+  runtimes if they are missing (downloaded during setup). Uninstalling removes the layer registrations.
+* Requires a 64-bit Windows 10 or 11 installation. The .NET 11 Desktop Runtime (x64) is
+  installed as a dependency.
+
+### Package Parameters
+
+None.
+]]></description>
+    <releaseNotes>https://github.com/CXWorld/CapFrameX/releases/tag/v1.9.3</releaseNotes>
+
+    <dependencies>
+      <dependency id="dotnet-11.0-desktopruntime" version="11.0.0" />
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>
