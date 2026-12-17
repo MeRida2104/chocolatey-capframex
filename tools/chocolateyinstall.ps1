@@ -19,19 +19,25 @@ $installed = Get-CapFrameXBundle |
   Sort-Object -Descending |
   Select-Object -First 1
 
-if ($installed -and $installed -ge [version]$bundleVersion) {
-  if ($env:ChocolateyForce -eq 'true') {
-    Write-Warning "CapFrameX $installed is installed; reinstalling $bundleVersion because --force was given."
-  } else {
-    Write-Host "CapFrameX $installed is already installed (this package: $bundleVersion). Nothing to do."
-    if ($installed -gt [version]$bundleVersion) {
-      Write-Host 'It was probably updated from inside the app. The package will not downgrade it.'
-    }
-    return
+if ($installed -and $installed -ge [version]$bundleVersion -and $env:ChocolateyForce -ne 'true') {
+  Write-Host "CapFrameX $installed is already installed (this package: $bundleVersion). Nothing to do."
+  if ($installed -gt [version]$bundleVersion) {
+    Write-Host 'It was probably updated from inside the app. The package will not downgrade it.'
   }
+  return
 }
 
 Assert-CapFrameXNotRunning -Action 'install or upgrade'
+
+# Only reached with --force if the same or a newer version is installed. An installed bundle
+# run with /quiet alone changes nothing, so the same version is repaired instead.
+$burnAction = ''
+if ($installed -eq [version]$bundleVersion) {
+  Write-Host "CapFrameX $installed is installed; repairing it because --force was given."
+  $burnAction = '/repair '
+} elseif ($installed -gt [version]$bundleVersion) {
+  Write-Warning "CapFrameX $installed is installed; --force downgrades it to $bundleVersion."
+}
 
 $extractDir = Join-Path $env:TEMP "$($env:ChocolateyPackageName)\$($env:ChocolateyPackageVersion)"
 
@@ -53,14 +59,15 @@ try {
     throw 'CapFrameXBootstrapper.exe was not found in the downloaded ZIP.'
   }
 
-  # WiX Burn bundle. /quiet /norestart is confirmed by upstream; the app does not start
-  # afterwards (LAUNCHAPP stays 0). The bundle downloads the VC++ runtimes if they are missing.
+  # WiX Burn bundle. /quiet /norestart and /repair are confirmed by upstream; the app does not
+  # start afterwards (LAUNCHAPP stays 0). The bundle downloads the VC++ runtimes if they are
+  # missing; a repair leaves them alone.
   $packageArgs = @{
     packageName    = $env:ChocolateyPackageName
     fileType       = 'exe'
     file           = $bootstrapper.FullName
     softwareName   = $script:BundleName
-    silentArgs     = "/quiet /norestart /log `"$($env:TEMP)\$($env:ChocolateyPackageName).$($env:ChocolateyPackageVersion).install.log`""
+    silentArgs     = "$burnAction/quiet /norestart /log `"$($env:TEMP)\$($env:ChocolateyPackageName).$($env:ChocolateyPackageVersion).install.log`""
     validExitCodes = @(0, 3010)
   }
   Install-ChocolateyInstallPackage @packageArgs

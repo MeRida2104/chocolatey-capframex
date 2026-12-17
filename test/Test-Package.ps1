@@ -2,13 +2,19 @@
 .SYNOPSIS
     Runs the capframex package through the cases upstream asked for and asserts the result.
 .DESCRIPTION
-    Meant for a throwaway VM or Windows Sandbox (see New-SandboxConfig.ps1). It installs
-    software and changes the machine; do not run it on a machine you care about.
+    Meant for a throwaway VM, Windows Sandbox (see New-SandboxConfig.ps1) or a GitHub-hosted
+    Windows runner (update.yml runs it before publishing). It installs software and changes
+    the machine; do not run it on a machine you care about. Under GitHub Actions it exits
+    with code 1 if any check failed.
 
-      1. Fresh install, including the .NET runtime dependency.
+      0. Report which prerequisites are missing before the first install: the VC++ 2015-2022
+         runtimes (x64 and x86, which the bundle downloads) and the .NET Desktop Runtime
+         (a package dependency). Only missing ones exercise the missing-prerequisite path.
+      1. Fresh install, including the .NET runtime dependency; all prerequisites present
+         afterwards.
       2. CapFrameX running: install --force and uninstall must stop with a message and
          leave the running app alone.
-      3. Reinstall with --force once the app is closed.
+      3. Repair with --force on the same version: a deleted CapFrameX.exe must come back.
       4. Uninstall: bundle and hidden MSI entry, program files and both Vulkan layer
          registrations (64-bit and 32-bit view) must be gone.
       5. Install an older package (built here from this package with the previous
@@ -36,7 +42,9 @@ $community  = 'https://community.chocolatey.org/api/v2/'
 $bundleName = 'CapFrameX Capture and Analysis Tool'
 $installDir = 'C:\Program Files\CapFrameX'
 $exePath    = Join-Path $installDir 'CapFrameX.exe'
-$current    = ([xml](Get-Content (Join-Path $Source 'capframex.nuspec') -Raw)).package.metadata.version
+$nuspecRaw  = Get-Content (Join-Path $Source 'capframex.nuspec') -Raw
+$current    = ([xml]$nuspecRaw).package.metadata.version
+$dotnetMajor = [int][regex]::Match($nuspecRaw, 'dotnet-(\d+)\.0-desktopruntime').Groups[1].Value
 
 function Assert($label, [bool]$ok) {
     if ($ok) { Write-Host "  [ OK ] $label" -ForegroundColor Green }
@@ -101,6 +109,41 @@ function Get-VulkanLayers([Microsoft.Win32.RegistryView]$View) {
         try { return @($key.GetValueNames() | Where-Object { $_ -match 'cfx_osd_vklayer' }) }
         finally { $key.Dispose() }
     } finally { $base.Dispose() }
+}
+
+# VC++ 2015-2022 runtime, detected through the key the bundle's own check reads
+# (HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\<arch>, Installed = 1), in either
+# registry view. Returns its version, or $null if it is missing.
+function Get-VCRuntime([string]$Arch) {
+    foreach ($view in 'Registry64', 'Registry32') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try {
+            $key = $base.OpenSubKey("SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Arch")
+            if (-not $key) { continue }
+            try {
+                if ($key.GetValue('Installed') -eq 1) {
+                    $version = $key.GetValue('Version')
+                    if ($version) { return $version } else { return 'installed' }
+                }
+            } finally { $key.Dispose() }
+        } finally { $base.Dispose() }
+    }
+    return $null
+}
+
+# Installed x64 .NET Desktop Runtime versions of one major version, e.g. 11.0.1.
+function Get-DesktopRuntimes([int]$Major) {
+    $dir = Join-Path $env:ProgramFiles 'dotnet\shared\Microsoft.WindowsDesktop.App'
+    if (-not (Test-Path $dir)) { return @() }
+    @(Get-ChildItem $dir -Directory | Where-Object { $_.Name -like "$Major.*" } | ForEach-Object { $_.Name })
+}
+
+function Get-Prerequisites {
+    [ordered]@{
+        'Visual C++ 2015-2022 runtime x64'           = Get-VCRuntime 'x64'
+        'Visual C++ 2015-2022 runtime x86'           = Get-VCRuntime 'x86'
+        ".NET $dotnetMajor Desktop Runtime x64" = (@(Get-DesktopRuntimes $dotnetMajor) -join ', ')
+    }
 }
 
 function Assert-Installed([string]$Version) {
@@ -173,6 +216,14 @@ if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
 choco --version
 Note "Package under test: $current, older package: $OldVersion"
 
+# ------------------------------------------------------------------ 0 ---
+Step '0 - Prerequisites before the first install'
+$prereqBefore = Get-Prerequisites
+foreach ($name in @($prereqBefore.Keys)) {
+    if ($prereqBefore[$name]) { Note "$name already present ($($prereqBefore[$name])): the missing-prerequisite path is not exercised for it." }
+    else { Write-Host "  $name missing: step 1 has to install it." }
+}
+
 # ------------------------------------------------------------------ 1 ---
 Step '1 - Fresh install with dependencies'
 $code = Invoke-Choco @('install', 'capframex', "--version=$current", "--source=$Source;$community", '-y', '--no-progress')
@@ -181,6 +232,14 @@ if (-not (Test-ChocoSuccess $code)) { Show-ChocoLogTail }
 Assert-Installed $current
 $installed = choco list --limit-output
 Assert '.NET Desktop Runtime installed as dependency' (@($installed | Where-Object { $_ -match '^dotnet-\d+\.0-desktopruntime\|' }).Count -gt 0)
+$prereqAfter = Get-Prerequisites
+foreach ($name in @($prereqAfter.Keys)) {
+    Assert "$name present ($($prereqAfter[$name]))" ([bool]$prereqAfter[$name])
+}
+# The .NET runtime packages depend on vcredist140, so Chocolatey usually installs the VC++
+# runtimes before the bundle runs, and the bundle's own VC++ download is skipped.
+$vcPackage = @($installed | Where-Object { $_ -match '^vcredist140\|' })
+if ($vcPackage.Count) { Note "VC++ runtimes come from the Chocolatey package $($vcPackage[0] -replace '\|', ' ') (dependency of the .NET runtime package), not from the bundle's own download." }
 
 # ------------------------------------------------------------------ 2 ---
 Step '2 - CapFrameX running: package must stop, not kill it'
@@ -207,9 +266,15 @@ if ($app) {
 }
 
 # ------------------------------------------------------------------ 3 ---
-Step '3 - Reinstall with --force'
+Step '3 - Repair with --force (same version)'
+# Run with /quiet alone, an installed bundle changes nothing, so the deleted file only comes
+# back if the package really repairs.
+Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
+Assert 'CapFrameX.exe deleted for the repair test' (-not (Test-Path $exePath))
 $code = Invoke-Choco @('install', 'capframex', "--source=$Source", '--force', '--ignore-dependencies', '-y', '--no-progress')
 Assert "choco install --force exit code 0/3010 (was $code)" (Test-ChocoSuccess $code)
+if (-not (Test-ChocoSuccess $code)) { Show-ChocoLogTail }
+Assert 'CapFrameX.exe restored by the repair' (Test-Path $exePath)
 Assert-Installed $current
 
 # ------------------------------------------------------------------ 4 ---
@@ -248,6 +313,13 @@ if (-not (Test-ChocoSuccess $code)) { Show-ChocoLogTail }
 Assert-Removed
 
 Step 'Result'
+$missingBefore = @($prereqBefore.Keys | Where-Object { -not $prereqBefore[$_] })
+$presentBefore = @($prereqBefore.Keys | Where-Object { $prereqBefore[$_] })
+if ($missingBefore.Count) { Write-Host "  Missing before the test, installed by it: $($missingBefore -join '; ')" }
+if ($presentBefore.Count) { Note "Already present before the test (path not exercised): $($presentBefore -join '; ')" }
 if ($script:failed -eq 0) { Write-Host 'ALL CHECKS PASSED' -ForegroundColor Green }
 else { Write-Host "$($script:failed) CHECK(S) FAILED" -ForegroundColor Red }
+# In CI the exit code decides whether the workflow goes on to publish. In Windows Sandbox
+# (Run-Test.cmd with -NoExit) the window stays open for reading instead.
+if ($env:GITHUB_ACTIONS -eq 'true') { exit [int]($script:failed -gt 0) }
 Write-Host "`nIn Windows Sandbox the window stays open; closing the sandbox discards everything."

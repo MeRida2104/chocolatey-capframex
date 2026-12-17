@@ -28,4 +28,5 @@ $uninstallArgs = @{
   silentArgs     = "/uninstall /quiet /norestart /log `"$($env:TEMP)\$($env:ChocolateyPackageName).$($env:ChocolateyPackageVersion).uninstall.log`""
   validExitCodes = @(0, 3010)
 }
-Uninstall-ChocolateyPackage @uninstallArgs
+# It passes on the exit code as output, which would show up as a lone "0".
+$null = Uninstall-ChocolateyPackage @uninstallArgs

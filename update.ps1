@@ -7,7 +7,8 @@
     For the latest non-prerelease CapFrameX release it
       1. reads the bundle version from version/Version.txt at the release tag (the package
          version, and the DisplayVersion the install script compares against) and checks
-         that it matches the tag and that version/Channel.txt says "release",
+         that the tag is that version or a prefix of it and that version/Channel.txt says
+         "release",
       2. takes the installer ZIP's SHA-256 from SHA256SUMS.txt and requires the GitHub asset
          digest to agree,
       3. fails if the version is unchanged but the checksum is not: upstream once replaced
@@ -15,14 +16,15 @@
       4. reads the required .NET major version from the MSI's launch condition and checks
          that dotnet-<major>.0-desktopruntime exists on the community repository,
       5. if there is a new version: downloads the ZIP, verifies its SHA-256, extracts it and
-         checks the Authenticode signature and version of CapFrameXBootstrapper.exe,
+         checks the Authenticode signature (signer and issuer) and version of
+         CapFrameXBootstrapper.exe,
       6. updates url64bit, checksum64 and $bundleVersion in tools\chocolateyinstall.ps1 and
          the release notes and .NET dependency in the nuspec, and packs the .nupkg.
     Nothing is pushed.
 
 .PARAMETER VerifyCurrent
     Only run step 5 against the values currently in tools\chocolateyinstall.ps1, without
-    Chocolatey-AU. Use it once before the first push, and to find the signer subject.
+    Chocolatey-AU. Use it before the first push; it also prints the signer and issuer.
 .EXAMPLE
     .\update.ps1
 .EXAMPLE
@@ -37,9 +39,11 @@ $ErrorActionPreference = 'Stop'
 
 $repo = 'CXWorld/CapFrameX'
 
-# Regex for the Subject of the certificate that signs CapFrameXBootstrapper.exe.
-# TODO: fill in once confirmed with upstream (.\update.ps1 -VerifyCurrent prints the subject).
+# The certificate that signs CapFrameXBootstrapper.exe, as confirmed by upstream: the subject
+# CN stays the same after a renewal, and the issuer organization is the one upstream's in-app
+# updater pins as well. .\update.ps1 -VerifyCurrent prints both.
 $expectedSignerPattern = '^CN=Open Source Developer Mark Daniel Fangmeyer,'
+$expectedIssuerPattern = '(^|,\s*)O=Asseco Data Systems S\.A\.(,|$)'
 
 function global:Get-CfxText([string]$Uri) {
     $headers = @{ 'User-Agent' = 'chocolatey-au-capframex' }
@@ -76,15 +80,17 @@ function global:Test-CfxRelease([string]$Url, [string]$Checksum, [string]$Bundle
         }
 
         $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
-        Write-Host "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+        Write-Host "Signature: $($sig.Status)"
+        Write-Host "  Subject: $($sig.SignerCertificate.Subject)"
+        Write-Host "  Issuer:  $($sig.SignerCertificate.Issuer)"
         if ($sig.Status -ne 'Valid') {
             throw "CapFrameXBootstrapper.exe is not validly signed ($($sig.Status): $($sig.StatusMessage))."
         }
-        if (-not $expectedSignerPattern) {
-            throw 'Set $expectedSignerPattern in update.ps1 to match the signer subject shown above.'
-        }
         if ($sig.SignerCertificate.Subject -notmatch $expectedSignerPattern) {
             throw "Unexpected signer: '$($sig.SignerCertificate.Subject)' does not match '$expectedSignerPattern'."
+        }
+        if ($sig.SignerCertificate.Issuer -notmatch $expectedIssuerPattern) {
+            throw "Unexpected issuer: '$($sig.SignerCertificate.Issuer)' does not match '$expectedIssuerPattern'."
         }
 
         # Burn stamps the bundle version into the executable's version resource.
@@ -122,8 +128,9 @@ function global:au_GetLatest {
     if ($bundleVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Unexpected version/Version.txt at ${tag}: '$bundleVersion'." }
     if ($channel -ne 'release') { throw "version/Channel.txt at $tag says '$channel', not 'release'." }
 
+    # The tag is either the bundle version itself (v1.9.1.5) or a prefix of it (v1.9.3 for 1.9.3.2).
     $tagVersion = $tag -replace '^v', ''
-    if (-not $bundleVersion.StartsWith("$tagVersion.")) {
+    if ($bundleVersion -ne $tagVersion -and -not $bundleVersion.StartsWith("$tagVersion.")) {
         throw "Tag $tag does not match bundle version $bundleVersion."
     }
 

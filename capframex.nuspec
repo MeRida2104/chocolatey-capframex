@@ -35,7 +35,10 @@ If you installed CapFrameX with Chocolatey, update it with `choco upgrade capfra
 
 The in-app updater still works. If it has already installed the same or a newer version,
 this package does **not** install over it, so an older package never downgrades your
-installation. To reinstall anyway (for example to repair it), use `choco install capframex --force`.
+installation.
+
+To repair an installation of the same version, use `choco install capframex --force`.
+If a newer version is installed, `--force` **downgrades** it to the package version.
 
 ### Notes
 
