@@ -101,8 +101,9 @@ packaged version), then push the package to the community repository and commit 
 files back to `main`. Any failing check stops the run before anything is published. A manual
 run with *publish* unchecked is a dry run.
 
-GitHub turns off scheduled workflows in public repositories after 60 days without activity;
-each scheduled run re-enables the workflow through the API to prevent that.
+Scheduled runs only use `main`. GitHub turns off scheduled workflows in public repositories
+after 60 days without activity; if that happens, enable the workflow again by hand in the
+Actions tab or with `gh workflow enable update.yml`.
 
 Publishing needs the API key from <https://community.chocolatey.org/account> as the repository
 secret `CHOCO_API_KEY`.
