@@ -2,7 +2,13 @@
 
 Chocolatey packaging for [CapFrameX](https://www.capframex.com/) by DevTechProfile / CXWorld.
 
-**Status:** not published yet. The scripts are waiting for upstream review in
+Package on the community repository: <https://community.chocolatey.org/packages/capframex>
+
+```powershell
+choco install capframex
+```
+
+The package and its behaviour were agreed with the CapFrameX maintainers in
 [CXWorld/CapFrameX#491](https://github.com/CXWorld/CapFrameX/issues/491).
 
 ## What this repository is
