@@ -81,12 +81,15 @@ skip), and a final uninstall.
 
 For the latest non-prerelease release, `update.ps1`:
 
-1. reads the bundle version from `version/Version.txt` at the tag, requires the tag to be that
-   version or a prefix of it (`v1.9.1.5` or `v1.9.3` for 1.9.3.2) and `version/Channel.txt`
+1. finds the tag that holds the version files: the release tag, or the highest hotfix tag that
+   extends it by one part. Upstream ships hotfixes by replacing the ZIPs of the existing
+   release and only adds a four-part tag (release `v1.9.3`, hotfix tag `v1.9.3.3`). Reads the
+   bundle version from `version/Version.txt` there, requires the tag to be that version or a
+   prefix of it (`v1.9.3.3`, or `v1.9.3` for 1.9.3.2) and `version/Channel.txt`
    to say `release`,
 2. takes the ZIP's SHA256 from `SHA256SUMS.txt` and requires GitHub's asset digest to agree,
-3. fails if the version is unchanged but the checksum is not (upstream once replaced ZIPs
-   under an existing tag),
+3. fails if only one of version and checksum changed: a ZIP replaced without a new tag needs a
+   human look, and a new tag without a new ZIP means that upstream is not done publishing,
 4. reads the required .NET major version from the MSI's launch condition in `Product.wxs` and
    checks that `dotnet-<major>.0-desktopruntime` exists on the community repository,
 5. downloads the ZIP, verifies its SHA256 and checks the Authenticode signature (signer
@@ -100,12 +103,14 @@ For the latest non-prerelease release, `update.ps1`:
 ## Automatic updates (GitHub Actions)
 
 `.github/workflows/update.yml` checks hourly. A short Linux job compares the bundle version
-at the latest release tag with the nuspec version, and the ZIP's digest with the packaged
-checksum (a changed ZIP under the same version fails the job). Only for a new version does the
-Windows job run `update.ps1` and `test/Test-Package.ps1` (upgrading from the previously
-packaged version), then push the package to the community repository and commit the changed
-files back to `main`. Any failing check stops the run before anything is published. A manual
-run with *publish* unchecked is a dry run.
+of the latest release (including hotfix tags, see above) with the nuspec version, and the ZIP's
+digest with the packaged checksum. A changed ZIP under the same version fails the job; a new
+version whose ZIP is not uploaded yet waits for a later run. Only for a new version with a new
+ZIP does the Windows job run `update.ps1` and `test/Test-Package.ps1` (upgrading from the
+previously packaged version, or from the script's default older release if a hotfix replaced the
+previous ZIP), then push the package to the community repository and commit the changed files
+back to `main`. Any failing check stops the run before anything is published. A manual run with
+*publish* unchecked is a dry run.
 
 Scheduled runs only use `main`. GitHub turns off scheduled workflows in public repositories
 after 60 days without activity; if that happens, enable the workflow again by hand in the
