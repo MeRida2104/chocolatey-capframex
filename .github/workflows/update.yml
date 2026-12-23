@@ -1,13 +1,17 @@
 name: Update package
 
 # Checks hourly for a new CapFrameX release. A quick Linux job compares the bundle version
-# (version/Version.txt at the latest release tag) with the nuspec version, and the installer
-# ZIP's digest with the packaged checksum. Only if the version differs does the Windows job
-# start; it runs update.ps1 (Chocolatey-AU), which verifies checksum, Authenticode signature,
-# bundle version and .NET dependency before it touches the package, then runs the
-# end-to-end test (test/Test-Package.ps1) on the runner, and only if every check passes
-# pushes to the Chocolatey community repository and commits the change back to main.
+# (version/Version.txt) with the nuspec version, and the installer ZIP's digest with the
+# packaged checksum. Upstream ships hotfixes inside the existing release: the ZIPs are
+# replaced under the same URL, and only a four-part tag is added (release v1.9.3, hotfix
+# tag v1.9.3.3). So Version.txt is read at the highest tag that belongs to the release.
+# Only if version and ZIP both differ does the Windows job start; it runs update.ps1
+# (Chocolatey-AU), which verifies checksum, Authenticode signature, bundle version and .NET
+# dependency before it touches the package, then runs the end-to-end test
+# (test/Test-Package.ps1) on the runner, and only if every check passes pushes to the
+# Chocolatey community repository and commits the change back to main.
 # A ZIP that changed under an unchanged version fails the check job, so it gets a human look.
+# A hotfix tag whose ZIP is not uploaded yet is left for a later run.
 # Manual runs always go to the Windows job.
 #
 # GitHub turns off scheduled workflows in public repositories after 60 days without
@@ -57,17 +61,23 @@ jobs:
           set -euo pipefail
           release=$(gh api repos/CXWorld/CapFrameX/releases/latest)
           tag=$(jq -r .tag_name <<<"$release")
-          remote=$(curl -fsSL "https://raw.githubusercontent.com/CXWorld/CapFrameX/$tag/version/Version.txt" | tr -d '\r\n ')
+          # The release tag itself, or the highest hotfix tag that extends it by one part.
+          version_tag=$(gh api "repos/CXWorld/CapFrameX/git/matching-refs/tags/$tag" --jq '.[].ref' |
+            sed 's|^refs/tags/||' | grep -E "^${tag//./\\.}(\.[0-9]+)?$" | sort -V | tail -n 1)
+          remote=$(curl -fsSL "https://raw.githubusercontent.com/CXWorld/CapFrameX/$version_tag/version/Version.txt" | tr -d '\r\n ')
           digest=$(jq -r --arg n "release_${tag#v}_installer.zip" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")
           digest=${digest#sha256:}
           current=$(grep -oP '(?<=<version>)[^<]+' capframex.nuspec)
           checksum=$(grep -oP "checksum64\s*=\s*'\K[^']+" tools/chocolateyinstall.ps1)
-          echo "Upstream: $tag ($remote, $digest), package: $current ($checksum)"
-          if [ "$remote" != "$current" ]; then
+          echo "Upstream: release $tag, version tag $version_tag ($remote, $digest), package: $current ($checksum)"
+          if [ "$remote" != "$current" ] && [ "$digest" = "$checksum" ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag $version_tag says $remote, but the installer ZIP of $tag is still the packaged one. Waiting for the new ZIP."
+          elif [ "$remote" != "$current" ]; then
             echo "new=true" >> "$GITHUB_OUTPUT"
             echo "::notice::New CapFrameX version $remote found"
           elif [ -n "$digest" ] && [ "$digest" != "$checksum" ]; then
-            echo "::error::The installer ZIP of $tag changed under the same version $remote. Check with upstream before publishing."
+            echo "::error::The installer ZIP of $tag changed under the same version $remote, and there is no newer hotfix tag. Check with upstream before publishing."
             exit 1
           else
             echo "new=false" >> "$GITHUB_OUTPUT"
@@ -111,16 +121,22 @@ jobs:
           .\update.ps1
           $after = ([xml](Get-Content .\capframex.nuspec)).package.metadata.version
           Write-Host "Version before: $before, after: $after"
+          # A hotfix replaces the ZIP under the same URL, so the ZIP of the previous package is gone.
+          $newUrl = [regex]::Match((Get-Content .\tools\chocolateyinstall.ps1 -Raw), "url64bit\s*=\s*'([^']+)'").Groups[1].Value
+          $oldZipReplaced = ($before -ne $after) -and ($oldUrl -eq $newUrl)
           "version=$after" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "updated=$([int]($before -ne $after))" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "old_version=$before" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "old_url=$oldUrl" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "old_checksum=$oldChecksum" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "old_dotnet=$oldDotNet" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "old_zip_replaced=$([int]$oldZipReplaced)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       # End-to-end test on the throwaway runner: install, running app, --force, uninstall,
-      # upgrade from the previously published package, no downgrade. A failing check stops
-      # the job here, before anything is pushed to Chocolatey or committed.
+      # upgrade from the previously published package, no downgrade. After a hotfix the previous
+      # package cannot be installed anymore (its ZIP was replaced), so the test then upgrades
+      # from the default older release in Test-Package.ps1. A failing check stops the job here,
+      # before anything is pushed to Chocolatey or committed.
       - name: Test the package
         if: steps.au.outputs.updated == '1' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 60
@@ -133,7 +149,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $testArgs = @{ Source = (Get-Location).Path }
-          if ('${{ steps.au.outputs.updated }}' -eq '1') {
+          if ('${{ steps.au.outputs.old_zip_replaced }}' -eq '1') {
+            Write-Host 'The previous ZIP was replaced under the same URL; testing the upgrade from the default older release.'
+          } elseif ('${{ steps.au.outputs.updated }}' -eq '1') {
             $testArgs.OldVersion     = '${{ steps.au.outputs.old_version }}'
             $testArgs.OldUrl         = '${{ steps.au.outputs.old_url }}'
             $testArgs.OldChecksum    = '${{ steps.au.outputs.old_checksum }}'

@@ -5,14 +5,18 @@
     Requires: choco install chocolatey-au   (run from the folder that holds capframex.nuspec)
 
     For the latest non-prerelease CapFrameX release it
-      1. reads the bundle version from version/Version.txt at the release tag (the package
-         version, and the DisplayVersion the install script compares against) and checks
-         that the tag is that version or a prefix of it and that version/Channel.txt says
-         "release",
+      1. finds the tag that holds the version files: the release tag, or the highest hotfix
+         tag that extends it by one part. Upstream ships hotfixes inside the existing
+         release, by replacing its ZIPs, and only adds a four-part tag (release v1.9.3,
+         hotfix tag v1.9.3.3). Reads the bundle version from version/Version.txt there (the
+         package version, and the DisplayVersion the install script compares against) and
+         checks that the tag is that version or a prefix of it and that version/Channel.txt
+         says "release",
       2. takes the installer ZIP's SHA-256 from SHA256SUMS.txt and requires the GitHub asset
          digest to agree,
-      3. fails if the version is unchanged but the checksum is not: upstream once replaced
-         the ZIPs under an existing tag, and that needs a human look,
+      3. fails if only one of version and checksum changed: a ZIP replaced without a new
+         version tag needs a human look, and a new version tag without a new ZIP means that
+         upstream is not done publishing,
       4. reads the required .NET major version from the MSI's launch condition and checks
          that dotnet-<major>.0-desktopruntime exists on the community repository,
       5. if there is a new version: downloads the ZIP, verifies its SHA-256, extracts it and
@@ -120,20 +124,32 @@ Import-Module Chocolatey-AU
 function global:au_GetLatest {
     $release = Get-CfxText "https://api.github.com/repos/$repo/releases/latest" | ConvertFrom-Json
     $tag = $release.tag_name
-    $raw = "https://raw.githubusercontent.com/$repo/$tag"
+
+    # The release tag itself, or the highest hotfix tag that extends it by one part.
+    $tagPattern = "^refs/tags/($([regex]::Escape($tag))(?:\.\d+)?)$"
+    $refs = Get-CfxText "https://api.github.com/repos/$repo/git/matching-refs/tags/$tag" | ConvertFrom-Json
+    $versionTag = $refs |
+        ForEach-Object { if ($_.ref -match $tagPattern) { $Matches[1] } } |
+        Sort-Object { [version]($_ -replace '^v', '') } |
+        Select-Object -Last 1
+    if (-not $versionTag) { throw "No Git tag found for release $tag." }
+    Write-Host "Release $tag, version files from tag $versionTag"
+    $raw = "https://raw.githubusercontent.com/$repo/$versionTag"
 
     # Bundle version and channel, as the build reads them.
     $bundleVersion = (Get-CfxText "$raw/version/Version.txt").Trim()
     $channel       = (Get-CfxText "$raw/version/Channel.txt").Trim()
-    if ($bundleVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Unexpected version/Version.txt at ${tag}: '$bundleVersion'." }
-    if ($channel -ne 'release') { throw "version/Channel.txt at $tag says '$channel', not 'release'." }
+    if ($bundleVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Unexpected version/Version.txt at ${versionTag}: '$bundleVersion'." }
+    if ($channel -ne 'release') { throw "version/Channel.txt at $versionTag says '$channel', not 'release'." }
 
-    # The tag is either the bundle version itself (v1.9.1.5) or a prefix of it (v1.9.3 for 1.9.3.2).
-    $tagVersion = $tag -replace '^v', ''
-    if ($bundleVersion -ne $tagVersion -and -not $bundleVersion.StartsWith("$tagVersion.")) {
-        throw "Tag $tag does not match bundle version $bundleVersion."
+    # The tag is either the bundle version itself (v1.9.3.3) or a prefix of it (v1.9.3 for 1.9.3.2).
+    $versionTagNumber = $versionTag -replace '^v', ''
+    if ($bundleVersion -ne $versionTagNumber -and -not $bundleVersion.StartsWith("$versionTagNumber.")) {
+        throw "Tag $versionTag does not match bundle version $bundleVersion."
     }
 
+    # The ZIP is named after the release tag, also after a hotfix.
+    $tagVersion = $tag -replace '^v', ''
     $asset = $release.assets | Where-Object { $_.name -eq "release_${tagVersion}_installer.zip" }
     if (-not $asset) { throw "No release_${tagVersion}_installer.zip in release $tag." }
 
@@ -149,19 +165,24 @@ function global:au_GetLatest {
         throw "SHA256SUMS.txt ($checksum) and the GitHub asset digest ($($asset.digest)) disagree."
     }
 
-    # Same version, different file: the ZIP was replaced under the same tag.
+    # Same version, different file: the ZIP was replaced without a new version tag.
     $current         = ([xml](Get-Content (Join-Path $PSScriptRoot 'capframex.nuspec') -Raw)).package.metadata.version
     $install         = Get-Content (Join-Path $PSScriptRoot 'tools\chocolateyinstall.ps1') -Raw
     $currentChecksum = [regex]::Match($install, "checksum64\s*=\s*'([^']*)'").Groups[1].Value
     if ($bundleVersion -eq $current -and $checksum -ne $currentChecksum) {
         throw ("$($asset.name) changed under the same version $bundleVersion (packaged: $currentChecksum, " +
-               "now: $checksum). Check with upstream before publishing anything.")
+               "now: $checksum), and there is no newer hotfix tag. Check with upstream before publishing anything.")
+    }
+    # Different version, same file: the hotfix tag is there, its ZIP is not.
+    if ($bundleVersion -ne $current -and $checksum -eq $currentChecksum) {
+        throw ("Tag $versionTag says $bundleVersion, but $($asset.name) is still the packaged ZIP of $current. " +
+               "Wait until upstream has uploaded the new one.")
     }
 
     # Required .NET runtime, from the MSI's launch condition.
     $productWxs = Get-CfxText "$raw/source/CapFrameXInstaller/Product.wxs"
     if ($productWxs -notmatch 'requires the \.NET (\d+) Desktop Runtime') {
-        throw "Could not find the required .NET version in Product.wxs at $tag - check the dependency by hand."
+        throw "Could not find the required .NET version in Product.wxs at $versionTag - check the dependency by hand."
     }
     $dotnetMajor = $Matches[1]
     $dependencyId = "dotnet-$dotnetMajor.0-desktopruntime"
