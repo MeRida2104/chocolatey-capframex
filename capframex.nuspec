@@ -5,7 +5,7 @@
     <id>capframex</id>
     <!-- Always the bundle version from version/Version.txt, i.e. the DisplayVersion of the
          bundle's uninstall entry (not the MSI's 1.9.3002 scheme). -->
-    <version>1.9.3.2</version>
+    <version>1.9.3.3</version>
     <owners>MeRida1</owners>
     <packageSourceUrl>https://github.com/MeRida2104/chocolatey-capframex</packageSourceUrl>
 

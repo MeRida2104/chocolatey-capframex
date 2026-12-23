@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 . (Join-Path $toolsDir 'helpers.ps1')
@@ -9,7 +9,7 @@ if (-not (Get-OSArchitectureWidth 64) -or $env:chocolateyForceX86 -eq 'true') {
 
 # The bundle version this package installs: the DisplayVersion of the bundle's uninstall
 # entry (version/Version.txt upstream). The MSI uses a different scheme (1.9.3002).
-$bundleVersion = '1.9.3.2'
+$bundleVersion = '1.9.3.3'
 
 # Since 1.9.2 the bundle allows downgrades on purpose (the in-app updater relies on it), so
 # setup would silently replace a newer version. Skip if the same or a newer one is there.
@@ -47,7 +47,7 @@ try {
   $zipArgs = @{
     packageName    = $env:ChocolateyPackageName
     url64bit       = 'https://github.com/CXWorld/CapFrameX/releases/download/v1.9.3/release_1.9.3_installer.zip'
-    checksum64     = 'b7fd01bd7f6f3039114c42337aac68b1138078ca1fae9328a5258a466c21c992'
+    checksum64     = 'aa0b9b4b0a9b41cce587f33f13337eca6c0ad071e7695d48b50ed19c86cca6cc'
     checksumType64 = 'sha256'
     unzipLocation  = $extractDir
   }
