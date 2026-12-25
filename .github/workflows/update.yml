@@ -64,7 +64,8 @@ jobs:
           # The release tag itself, or the highest hotfix tag that extends it by one part.
           version_tag=$(gh api "repos/CXWorld/CapFrameX/git/matching-refs/tags/$tag" --jq '.[].ref' |
             sed 's|^refs/tags/||' | grep -E "^${tag//./\\.}(\.[0-9]+)?$" | sort -V | tail -n 1)
-          remote=$(curl -fsSL "https://raw.githubusercontent.com/CXWorld/CapFrameX/$version_tag/version/Version.txt" | tr -d '\r\n ')
+          # raw.githubusercontent.com sometimes answers 503 for a minute or two.
+          remote=$(curl -fsSL --retry 5 --retry-delay 30 "https://raw.githubusercontent.com/CXWorld/CapFrameX/$version_tag/version/Version.txt" | tr -d '\r\n ')
           digest=$(jq -r --arg n "release_${tag#v}_installer.zip" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")
           digest=${digest#sha256:}
           current=$(grep -oP '(?<=<version>)[^<]+' capframex.nuspec)
